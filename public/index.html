@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🎣 Fishing for 10</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<!-- LANDING -->
+<div id="screen-landing" class="screen active">
+  <div class="waves-bg">
+    <div class="wave wave1"></div>
+    <div class="wave wave2"></div>
+    <div class="wave wave3"></div>
+  </div>
+  <div class="landing-content">
+    <div class="title-fish">🎣</div>
+    <h1 class="game-title">Fishing for 10</h1>
+    <p class="game-subtitle">Find pairs of cards that add up to <strong>10</strong>!</p>
+    <div class="landing-buttons">
+      <button class="btn btn-primary" id="btn-create">🏠 Create Room</button>
+      <button class="btn btn-secondary" id="btn-join">🚪 Join Room</button>
+    </div>
+  </div>
+</div>
+
+<!-- SETUP -->
+<div id="screen-setup" class="screen">
+  <div class="waves-bg">
+    <div class="wave wave1"></div>
+    <div class="wave wave2"></div>
+  </div>
+  <div class="setup-card">
+    <h2 id="setup-title">Create a Room</h2>
+
+    <div class="form-group">
+      <label>Your Name</label>
+      <input id="input-name" type="text" placeholder="Enter your name..." maxlength="20" autocomplete="off" />
+    </div>
+
+    <div class="form-group">
+      <label>Choose Your Fish</label>
+      <div id="emoji-picker"></div>
+    </div>
+
+    <div class="form-group" id="room-code-section" style="display:none">
+      <label>Room Code</label>
+      <input id="input-code" type="text" placeholder="Enter 6-letter code..." maxlength="6" autocomplete="off" />
+    </div>
+
+    <div id="setup-error" class="error-msg" style="display:none"></div>
+
+    <div class="setup-buttons">
+      <button class="btn btn-ghost" id="btn-back">← Back</button>
+      <button class="btn btn-primary" id="btn-play">Let's Go! 🎣</button>
+    </div>
+  </div>
+</div>
+
+<!-- LOBBY -->
+<div id="screen-lobby" class="screen">
+  <div class="waves-bg">
+    <div class="wave wave1"></div>
+    <div class="wave wave2"></div>
+  </div>
+  <div class="lobby-card">
+    <h2>🎣 Waiting Room</h2>
+    <div class="room-code-display">
+      <span class="room-code-label">Room Code</span>
+      <div class="room-code-value" id="lobby-code" title="Click to copy">------</div>
+      <div class="copy-hint">Click to copy</div>
+    </div>
+    <div class="lobby-players" id="lobby-players"></div>
+    <div class="lobby-info" id="lobby-info">Waiting for players... (2–4 players)</div>
+    <button class="btn btn-primary" id="btn-start" style="display:none">Start Game 🚀</button>
+  </div>
+</div>
+
+<!-- GAME -->
+<div id="screen-game" class="screen">
+  <!-- Top bar -->
+  <div class="game-topbar">
+    <div class="topbar-left">
+      <span class="topbar-room" id="game-room-code"></span>
+    </div>
+    <div class="topbar-center">
+      <div class="turn-indicator" id="turn-indicator">Waiting...</div>
+    </div>
+    <div class="topbar-right">
+      <button class="topbar-toggle" id="btn-sound" title="Toggle sound effects">🔊</button>
+      <button class="topbar-toggle off" id="btn-tts" title="Toggle text-to-speech">💬</button>
+      <span class="lake-badge">🂠 Deck: <span id="lake-count">0</span></span>
+    </div>
+  </div>
+
+  <div class="game-body">
+    <!-- Table area: opponents around + deck center -->
+    <div class="table-area">
+
+      <!-- TOP opponents -->
+      <div class="table-top" id="table-top"></div>
+
+      <!-- MIDDLE row: left opp · deck · right opp -->
+      <div class="table-middle">
+        <div class="table-side" id="table-left"></div>
+
+        <!-- Center: deck + fishing animation -->
+        <div class="table-center">
+          <div class="table-felt">
+            <div class="deck-area" id="deck-area">
+              <div class="deck-stack" id="deck-stack"></div>
+              <div id="fishing-anim" class="fishing-anim">
+                <div class="fishing-rod">🎣</div>
+                <div class="fishing-line"></div>
+                <div class="fishing-hook-fish">🐟</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-side" id="table-right"></div>
+      </div>
+
+    </div>
+
+    <!-- Right sidebar: pairs reference + log -->
+    <div class="rainbow-panel">
+      <div class="rainbow-title">Pairs that make 10</div>
+      <div class="pair-list">
+        <div class="pair-row" data-vals="1,9"><span class="pair-num p1">1</span><span class="plus">+</span><span class="pair-num p9">9</span><span class="eq">= 10</span></div>
+        <div class="pair-row" data-vals="2,8"><span class="pair-num p2">2</span><span class="plus">+</span><span class="pair-num p8">8</span><span class="eq">= 10</span></div>
+        <div class="pair-row" data-vals="3,7"><span class="pair-num p3">3</span><span class="plus">+</span><span class="pair-num p7">7</span><span class="eq">= 10</span></div>
+        <div class="pair-row" data-vals="4,6"><span class="pair-num p4">4</span><span class="plus">+</span><span class="pair-num p6">6</span><span class="eq">= 10</span></div>
+        <div class="pair-row" data-vals="5,5"><span class="pair-num p5">5</span><span class="plus">+</span><span class="pair-num p5b">5</span><span class="eq">= 10</span></div>
+      </div>
+      <div class="log-section-label">Game Log</div>
+      <div class="game-log" id="game-log"></div>
+    </div>
+  </div>
+
+  <!-- Player hand -->
+  <div class="player-panel">
+    <div class="player-hand-header">
+      <span id="hand-label">Your Hand</span>
+      <span class="pair-count-badge" id="my-pair-count"></span>
+    </div>
+    <div class="player-hand" id="player-hand"></div>
+    <div class="action-area" id="action-area">
+      <div class="action-hint" id="action-hint"></div>
+      <div class="ask-targets" id="ask-targets"></div>
+    </div>
+  </div>
+</div>
+
+<!-- GAME OVER -->
+<div id="screen-gameover" class="screen">
+  <div class="waves-bg">
+    <div class="wave wave1"></div>
+    <div class="wave wave2"></div>
+  </div>
+  <div class="gameover-card">
+    <div class="gameover-trophy">🏆</div>
+    <h2 id="gameover-title">Game Over!</h2>
+    <div id="gameover-winner" class="gameover-winner"></div>
+    <div id="gameover-scores" class="gameover-scores"></div>
+    <button class="btn btn-primary" id="btn-play-again">Play Again 🎣</button>
+  </div>
+</div>
+
+<!-- DRAW FOR FIRST MODAL -->
+<div id="draw-first-modal" class="df-overlay" style="display:none">
+  <div class="df-card">
+    <div class="df-title">🎴 Draw for First!</div>
+    <p class="df-subtitle">Draw a card — the <strong>lowest</strong> number goes first!<br><em>Ace is the lowest.</em></p>
+    <div class="df-players" id="df-players"></div>
+    <button class="btn btn-primary" id="btn-draw-first">🎴 Draw a Card!</button>
+    <div class="df-winner" id="df-winner" style="display:none"></div>
+  </div>
+</div>
+
+<!-- INITIAL CHECK MODAL -->
+<div id="initial-check-modal" class="ic-overlay" style="display:none">
+  <div class="ic-card">
+    <h3>🔍 Check Your Hand!</h3>
+    <p class="ic-instructions">Look for <strong>two cards</strong> that add up to <strong>10</strong>.<br>Tap two cards to make a pair!</p>
+    <div class="ic-hand" id="ic-hand"></div>
+    <div class="ic-found-label" id="ic-found-label" style="display:none">✅ Pairs Found:</div>
+    <div class="ic-found" id="ic-found"></div>
+    <div class="ic-feedback" id="ic-feedback"></div>
+    <div class="ic-waiting" id="ic-waiting" style="display:none">
+      ⏳ Waiting for others… <strong id="ic-ready-count">1</strong> / <strong id="ic-total-count">2</strong> ready
+    </div>
+    <button class="btn btn-primary" id="btn-ic-done">✅ Done! Start Playing</button>
+  </div>
+</div>
+
+<!-- HAND CHECK MODAL (shown to receiving player) -->
+<div id="hand-check-modal" class="hc-overlay" style="display:none">
+  <div class="hc-card">
+    <div class="hc-asker" id="hc-asker"></div>
+    <h3 class="hc-title">Do you have a <span id="hc-value-display" class="hc-value">?</span>?</h3>
+    <p class="hc-instructions">Look through your hand. Tap the card if you have it!</p>
+    <div class="hc-hand" id="hc-hand"></div>
+    <button class="btn btn-secondary" id="btn-go-fish">🐟 Go Fish — I don't have it</button>
+  </div>
+</div>
+
+<!-- CELEBRATION OVERLAY -->
+<div id="celebration" class="celebration-overlay" style="display:none">
+  <canvas id="confetti-canvas"></canvas>
+  <div class="celebration-content">
+    <div class="celebration-emoji" id="cel-emoji">🎉</div>
+    <div class="celebration-text" id="cel-text">Pair Made!</div>
+    <div class="celebration-sub" id="cel-sub"></div>
+  </div>
+</div>
+
+<!-- TOAST -->
+<div id="toast-container"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
