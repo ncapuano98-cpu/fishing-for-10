@@ -11,6 +11,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const rooms = new Map();
 
+// ── HELPERS ──
 function genCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   return Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
@@ -40,8 +41,7 @@ function extractPairs(hand) {
       if (used.has(j)) continue;
       if (hand[i].value + hand[j].value === 10) {
         pairs.push([hand[i], hand[j]]);
-        used.add(i);
-        used.add(j);
+        used.add(i); used.add(j);
         break;
       }
     }
@@ -59,30 +59,29 @@ function stateFor(room, playerId) {
     myHand: player ? player.hand : [],
     myPairs: player ? player.pairs : [],
     players: room.players.map(p => ({
-      id: p.id,
-      name: p.name,
-      emoji: p.emoji,
-      handCount: p.hand.length,
-      pairCount: p.pairs.length,
-      isHost: p.id === room.hostId,
+      id: p.id, name: p.name, emoji: p.emoji,
+      handCount: p.hand.length, pairCount: p.pairs.length,
+      isHost: p.id === room.hostId, isBot: !!p.isBot,
       isCurrent: currentPlayer && currentPlayer.id === p.id
     })),
     lakeSize: room.lake.length,
-    phase: room.phase,
-    turnPhase: room.turnPhase,
+    phase: room.phase, turnPhase: room.turnPhase,
     afterPairCheck: room.afterPairCheck || null,
     currentPlayerId: currentPlayer ? currentPlayer.id : null,
     pendingAsk: room.pendingAsk ? { askerId: room.pendingAsk.askerId, targetId: room.pendingAsk.targetId, cardValue: room.pendingAsk.cardValue } : null,
     drawnCards: room.phase === 'draw_for_first' ? room.drawnCards : null,
     log: room.log.slice(-10),
     isHost: room.hostId === playerId,
+    isSolo: room.isSolo || false,
     initialReadyCount: room.phase === 'initial_check' ? room.players.filter(p => p.initialReady).length : null,
     playerCount: room.players.length
   };
 }
 
 function broadcast(room) {
-  room.players.forEach(p => io.to(p.id).emit('state', stateFor(room, p.id)));
+  room.players.forEach(p => {
+    if (!p.isBot) io.to(p.id).emit('state', stateFor(room, p.id));
+  });
 }
 
 function findRoom(playerId) {
@@ -105,6 +104,7 @@ function nextTurn(room) {
   room.log.push(`${cur.emoji} ${cur.name}'s turn!`);
   broadcast(room);
   io.to(room.code).emit('turn_start', { playerId: cur.id, playerName: cur.name, playerEmoji: cur.emoji });
+  if (cur.isBot) setTimeout(() => botAsk(room, cur), botDelay());
 }
 
 function checkGameOver(room) {
@@ -123,11 +123,225 @@ function checkGameOver(room) {
   return true;
 }
 
+// ── BOT LOGIC ──
+const BOT_PERSONAS = [
+  { id: 'bot-1', name: 'Chip',  emoji: '🤖' },
+  { id: 'bot-2', name: 'Turbo', emoji: '🦾' },
+  { id: 'bot-3', name: 'Byte',  emoji: '💻' }
+];
+
+function botDelay(base = 1000) {
+  return base + Math.floor(Math.random() * 600);
+}
+
+function processDrawForFirst(room, playerId) {
+  if (room.phase !== 'draw_for_first' || room.drawnCards[playerId]) return;
+  const suits = ['♠', '♥', '♦', '♣'];
+  const value = Math.floor(Math.random() * 9) + 1;
+  const suit = suits[Math.floor(Math.random() * suits.length)];
+  room.drawnCards[playerId] = { value, suit };
+
+  const player = room.players.find(p => p.id === playerId);
+  const dispVal = value === 1 ? 'Ace' : value;
+  room.log.push(`${player.emoji} ${player.name} drew a ${dispVal}${suit}`);
+
+  const allDrawn = room.players.every(p => room.drawnCards[p.id]);
+  if (allDrawn) {
+    let minVal = Infinity;
+    room.players.forEach(p => { if (room.drawnCards[p.id].value < minVal) minVal = room.drawnCards[p.id].value; });
+    const tied = room.players.filter(p => room.drawnCards[p.id].value === minVal);
+    const first = tied[Math.floor(Math.random() * tied.length)];
+    const firstDisp = minVal === 1 ? 'Ace' : minVal;
+    room.log.push(`${first.emoji} ${first.name} drew the lowest (${firstDisp}) — they go first!`);
+
+    broadcast(room);
+    io.to(room.code).emit('draw_for_first_result', {
+      drawnCards: room.drawnCards,
+      winnerId: first.id, winnerName: first.name, winnerEmoji: first.emoji, winnerValue: minVal
+    });
+
+    setTimeout(() => {
+      room.lake = createDeck();
+      room.players.forEach(p => {
+        p.hand = []; p.pairs = []; p.initialReady = false;
+        for (let i = 0; i < 5; i++) { if (room.lake.length) p.hand.push(room.lake.pop()); }
+      });
+      room.currentIdx = room.players.indexOf(first);
+      room.phase = 'initial_check';
+      room.turnPhase = null;
+      room.log.push('Cards dealt! Check your hand for pairs that add up to 10!');
+      broadcast(room);
+      room.players.filter(p => p.isBot).forEach((bot, i) => {
+        setTimeout(() => botInitialCheck(room, bot), botDelay(600 + i * 300));
+      });
+    }, 2600);
+  } else {
+    broadcast(room);
+    io.to(room.code).emit('draw_for_first_result', { drawnCards: room.drawnCards, winnerId: null });
+    // Trigger any remaining bot draws with staggered delays
+    room.players.filter(p => p.isBot && !room.drawnCards[p.id]).forEach((bot, i) => {
+      setTimeout(() => processDrawForFirst(room, bot.id), botDelay(400 + i * 300));
+    });
+  }
+}
+
+function botInitialCheck(room, bot) {
+  if (room.phase !== 'initial_check' || bot.initialReady) return;
+  const { pairs, remaining } = extractPairs(bot.hand);
+  pairs.forEach(pair => bot.pairs.push(pair));
+  bot.hand = remaining;
+  while (bot.hand.length < 5 && room.lake.length > 0) bot.hand.push(room.lake.pop());
+
+  bot.initialReady = true;
+  const pc = bot.pairs.length;
+  room.log.push(pc > 0
+    ? `${bot.emoji} ${bot.name} found ${pc} pair${pc !== 1 ? 's' : ''}!`
+    : `${bot.emoji} ${bot.name} checked their hand.`);
+
+  const allReady = room.players.every(p => p.initialReady);
+  if (allReady) {
+    room.phase = 'playing';
+    room.turnPhase = 'ask';
+    const first = room.players[room.currentIdx];
+    room.log.push(`Everyone ready! ${first.emoji} ${first.name} goes first!`);
+    broadcast(room);
+    io.to(room.code).emit('turn_start', { playerId: first.id, playerName: first.name, playerEmoji: first.emoji });
+    if (first.isBot) setTimeout(() => botAsk(room, first), botDelay());
+  } else {
+    broadcast(room);
+    const readyCount = room.players.filter(p => p.initialReady).length;
+    io.to(room.code).emit('player_checked_in', { readyCount, total: room.players.length, playerName: bot.name, playerEmoji: bot.emoji });
+  }
+}
+
+function botAsk(room, bot) {
+  if (room.phase !== 'playing' || room.turnPhase !== 'ask') return;
+  if (room.players[room.currentIdx]?.id !== bot.id) return;
+  if (bot.hand.length === 0) { nextTurn(room); return; }
+
+  const targets = room.players.filter(p => p.id !== bot.id && p.hand.length > 0);
+  if (targets.length === 0) { if (!checkGameOver(room)) nextTurn(room); return; }
+
+  const target = targets[Math.floor(Math.random() * targets.length)];
+  const askedCard = bot.hand[Math.floor(Math.random() * bot.hand.length)];
+  const needed = 10 - askedCard.value;
+  const dispValue = needed === 1 ? 'Ace' : String(needed);
+
+  room.pendingAsk = { askerId: bot.id, targetId: target.id, cardValue: needed };
+  room.turnPhase = 'waiting_response';
+  room.log.push(`${bot.emoji} ${bot.name} asks ${target.emoji} ${target.name} for a ${dispValue}…`);
+  broadcast(room);
+
+  if (target.isBot) {
+    setTimeout(() => botRespondToAsk(room), botDelay(800));
+  } else {
+    io.to(target.id).emit('hand_check_request', {
+      fromId: bot.id, fromName: bot.name, fromEmoji: bot.emoji, cardValue: needed
+    });
+  }
+}
+
+function botRespondToAsk(room) {
+  if (!room.pendingAsk || room.turnPhase !== 'waiting_response') return;
+  const { askerId, targetId, cardValue } = room.pendingAsk;
+  room.pendingAsk = null;
+
+  const asker = room.players.find(p => p.id === askerId);
+  const target = room.players.find(p => p.id === targetId);
+  if (!asker || !target) return;
+
+  const dispValue = cardValue === 1 ? 'Ace' : String(cardValue);
+  const actualIdx = target.hand.findIndex(c => c.value === cardValue);
+
+  if (actualIdx !== -1) {
+    const card = target.hand.splice(actualIdx, 1)[0];
+    asker.hand.push(card);
+    room.log.push(`${target.emoji} ${target.name} hands over a ${dispValue}. Got it! ✅`);
+    room.turnPhase = 'pair_check';
+    room.afterPairCheck = 'ask';
+    broadcast(room);
+    io.to(room.code).emit('ask_result', {
+      success: true,
+      fromId: asker.id, fromName: asker.name, fromEmoji: asker.emoji,
+      toId: target.id, toName: target.name, toEmoji: target.emoji, cardValue
+    });
+    if (asker.isBot) setTimeout(() => botSubmitPairs(room, asker), botDelay(700));
+  } else {
+    room.log.push(`${asker.emoji} ${asker.name} asked ${target.emoji} ${target.name} for a ${dispValue}... Go Fish! 🐟`);
+    room.turnPhase = 'draw';
+    broadcast(room);
+    io.to(room.code).emit('ask_result', {
+      success: false,
+      fromId: asker.id, fromName: asker.name, fromEmoji: asker.emoji,
+      toId: target.id, toName: target.name, toEmoji: target.emoji, cardValue
+    });
+    if (asker.isBot) setTimeout(() => botDraw(room, asker), botDelay(700));
+  }
+}
+
+function botDraw(room, bot) {
+  if (room.phase !== 'playing' || room.turnPhase !== 'draw') return;
+  if (room.players[room.currentIdx]?.id !== bot.id) return;
+
+  if (room.lake.length === 0) { if (!checkGameOver(room)) nextTurn(room); return; }
+
+  const card = room.lake.pop();
+  bot.hand.push(card);
+  room.log.push(`${bot.emoji} ${bot.name} drew from the deck.`);
+  room.turnPhase = 'pair_check';
+  room.afterPairCheck = 'next';
+  broadcast(room);
+  io.to(room.code).emit('drew_card', { playerId: bot.id, card: { value: card.value, suit: card.suit } });
+  setTimeout(() => botSubmitPairs(room, bot), botDelay(600));
+}
+
+function botSubmitPairs(room, bot) {
+  if (room.phase !== 'playing' || room.turnPhase !== 'pair_check') return;
+  if (room.players[room.currentIdx]?.id !== bot.id) return;
+
+  const prevCount = bot.pairs.length;
+  const { pairs: foundPairs } = extractPairs(bot.hand);
+
+  foundPairs.forEach(([c1, c2]) => {
+    const idx1 = bot.hand.findIndex(c => c.id === c1.id);
+    const idx2 = bot.hand.findIndex(c => c.id === c2.id);
+    if (idx1 === -1 || idx2 === -1) return;
+    bot.pairs.push([c1, c2]);
+    const [hi, lo] = idx1 > idx2 ? [idx1, idx2] : [idx2, idx1];
+    bot.hand.splice(hi, 1); bot.hand.splice(lo, 1);
+  });
+
+  const newPairs = bot.pairs.slice(prevCount);
+  if (newPairs.length > 0) {
+    room.log.push(`${bot.emoji} ${bot.name} found ${newPairs.length} pair${newPairs.length !== 1 ? 's' : ''}! 🎉`);
+    broadcast(room);
+    io.to(room.code).emit('pair_made', {
+      playerId: bot.id, playerName: bot.name, playerEmoji: bot.emoji,
+      pairs: newPairs, pairCount: bot.pairs.length
+    });
+    if (checkGameOver(room)) return;
+  } else {
+    room.log.push(`${bot.emoji} ${bot.name} found no pairs.`);
+  }
+
+  const after = room.afterPairCheck;
+  room.afterPairCheck = null;
+  if (after === 'ask') {
+    room.turnPhase = 'ask';
+    broadcast(room);
+    setTimeout(() => botAsk(room, bot), botDelay());
+  } else {
+    nextTurn(room);
+  }
+}
+
+// ── SOCKET HANDLERS ──
 io.on('connection', (socket) => {
+
   socket.on('create_room', ({ name, emoji }) => {
     const code = genCode();
     rooms.set(code, {
-      code, hostId: socket.id,
+      code, hostId: socket.id, isSolo: false,
       players: [{ id: socket.id, name, emoji, hand: [], pairs: [] }],
       lake: [], currentIdx: null, phase: 'lobby',
       turnPhase: null, pendingAsk: null, drawnCards: {}, log: []
@@ -135,6 +349,29 @@ io.on('connection', (socket) => {
     socket.join(code);
     socket.emit('joined', { code, myId: socket.id });
     broadcast(rooms.get(code));
+  });
+
+  socket.on('create_solo_room', ({ name, emoji, botCount }) => {
+    const bots = BOT_PERSONAS.slice(0, Math.min(botCount, 3)).map(b => ({
+      ...b, hand: [], pairs: [], isBot: true, initialReady: false
+    }));
+    const code = genCode();
+    const room = {
+      code, hostId: socket.id, isSolo: true,
+      players: [{ id: socket.id, name, emoji, hand: [], pairs: [], initialReady: false }, ...bots],
+      lake: [], currentIdx: null, phase: 'draw_for_first',
+      turnPhase: null, pendingAsk: null, drawnCards: {},
+      log: ['Draw a card — lowest number goes first! Ace is lowest.']
+    };
+    rooms.set(code, room);
+    socket.join(code);
+    socket.emit('joined', { code, myId: socket.id, isSolo: true });
+    broadcast(room);
+    io.to(socket.id).emit('game_started', {});
+    // Stagger bot draws
+    bots.forEach((bot, i) => {
+      setTimeout(() => processDrawForFirst(room, bot.id), botDelay(800 + i * 400));
+    });
   });
 
   socket.on('join_room', ({ code, name, emoji }) => {
@@ -169,58 +406,7 @@ io.on('connection', (socket) => {
   socket.on('draw_for_first_card', () => {
     const room = findRoom(socket.id);
     if (!room || room.phase !== 'draw_for_first') return;
-    if (room.drawnCards[socket.id]) return;
-
-    const suits = ['♠', '♥', '♦', '♣'];
-    const value = Math.floor(Math.random() * 9) + 1;
-    const suit = suits[Math.floor(Math.random() * suits.length)];
-    room.drawnCards[socket.id] = { value, suit };
-
-    const player = room.players.find(p => p.id === socket.id);
-    const dispVal = value === 1 ? 'Ace' : value;
-    room.log.push(`${player.emoji} ${player.name} drew a ${dispVal}${suit}`);
-
-    const allDrawn = room.players.every(p => room.drawnCards[p.id]);
-    if (allDrawn) {
-      let minVal = Infinity;
-      room.players.forEach(p => { if (room.drawnCards[p.id].value < minVal) minVal = room.drawnCards[p.id].value; });
-      const tied = room.players.filter(p => room.drawnCards[p.id].value === minVal);
-      const first = tied[Math.floor(Math.random() * tied.length)];
-      const firstDisp = minVal === 1 ? 'Ace' : minVal;
-      room.log.push(`${first.emoji} ${first.name} drew the lowest (${firstDisp}) — they go first!`);
-
-      broadcast(room);
-      io.to(room.code).emit('draw_for_first_result', {
-        drawnCards: room.drawnCards,
-        winnerId: first.id,
-        winnerName: first.name,
-        winnerEmoji: first.emoji,
-        winnerValue: minVal
-      });
-
-      setTimeout(() => {
-        room.lake = createDeck();
-        room.players.forEach(p => {
-          p.hand = [];
-          p.pairs = [];
-          p.initialReady = false;
-          for (let i = 0; i < 5; i++) {
-            if (room.lake.length) p.hand.push(room.lake.pop());
-          }
-        });
-        room.currentIdx = room.players.indexOf(first);
-        room.phase = 'initial_check';
-        room.turnPhase = null;
-        room.log.push('Cards dealt! Check your hand for pairs that add up to 10!');
-        broadcast(room);
-      }, 2600);
-    } else {
-      broadcast(room);
-      io.to(room.code).emit('draw_for_first_result', {
-        drawnCards: room.drawnCards,
-        winnerId: null
-      });
-    }
+    processDrawForFirst(room, socket.id);
   });
 
   socket.on('ask', ({ targetId, cardValue }) => {
@@ -243,9 +429,14 @@ io.on('connection', (socket) => {
     room.turnPhase = 'waiting_response';
     room.log.push(`${current.emoji} ${current.name} asks ${target.emoji} ${target.name} for a ${dispValue}…`);
     broadcast(room);
-    io.to(targetId).emit('hand_check_request', {
-      fromId: current.id, fromName: current.name, fromEmoji: current.emoji, cardValue
-    });
+
+    if (target.isBot) {
+      setTimeout(() => botRespondToAsk(room), botDelay(1000));
+    } else {
+      io.to(targetId).emit('hand_check_request', {
+        fromId: current.id, fromName: current.name, fromEmoji: current.emoji, cardValue
+      });
+    }
   });
 
   socket.on('ask_response', ({ hasCard, cardId }) => {
@@ -263,7 +454,6 @@ io.on('connection', (socket) => {
 
     if (!hasCard) {
       if (actualIdx !== -1) {
-        // Cheat caught — force transfer
         const card = target.hand.splice(actualIdx, 1)[0];
         asker.hand.push(card);
         room.log.push(`${target.emoji} ${target.name} said Go Fish but had a ${dispValue}! Caught! 😅`);
@@ -273,9 +463,9 @@ io.on('connection', (socket) => {
         io.to(room.code).emit('ask_result', {
           success: true, cheatCaught: true,
           fromId: asker.id, fromName: asker.name, fromEmoji: asker.emoji,
-          toId: target.id, toName: target.name, toEmoji: target.emoji,
-          cardValue
+          toId: target.id, toName: target.name, toEmoji: target.emoji, cardValue
         });
+        if (asker.isBot) setTimeout(() => botSubmitPairs(room, asker), botDelay(700));
       } else {
         room.log.push(`${asker.emoji} ${asker.name} asked ${target.emoji} ${target.name} for a ${dispValue}... Go Fish! 🐟`);
         room.turnPhase = 'draw';
@@ -283,25 +473,24 @@ io.on('connection', (socket) => {
         io.to(room.code).emit('ask_result', {
           success: false,
           fromId: asker.id, fromName: asker.name, fromEmoji: asker.emoji,
-          toId: target.id, toName: target.name, toEmoji: target.emoji,
-          cardValue
+          toId: target.id, toName: target.name, toEmoji: target.emoji, cardValue
         });
+        if (asker.isBot) setTimeout(() => botDraw(room, asker), botDelay(700));
       }
     } else {
       const cardIdx = cardId
         ? target.hand.findIndex(c => c.id === cardId && c.value === cardValue)
         : actualIdx;
       if (cardIdx === -1) {
-        // Claimed to have it but doesn't — treat as go fish
         room.log.push(`${asker.emoji} ${asker.name} asked ${target.emoji} ${target.name} for a ${dispValue}... Go Fish! 🐟`);
         room.turnPhase = 'draw';
         broadcast(room);
         io.to(room.code).emit('ask_result', {
           success: false,
           fromId: asker.id, fromName: asker.name, fromEmoji: asker.emoji,
-          toId: target.id, toName: target.name, toEmoji: target.emoji,
-          cardValue
+          toId: target.id, toName: target.name, toEmoji: target.emoji, cardValue
         });
+        if (asker.isBot) setTimeout(() => botDraw(room, asker), botDelay(700));
         return;
       }
       const card = target.hand.splice(cardIdx, 1)[0];
@@ -313,9 +502,9 @@ io.on('connection', (socket) => {
       io.to(room.code).emit('ask_result', {
         success: true,
         fromId: asker.id, fromName: asker.name, fromEmoji: asker.emoji,
-        toId: target.id, toName: target.name, toEmoji: target.emoji,
-        cardValue
+        toId: target.id, toName: target.name, toEmoji: target.emoji, cardValue
       });
+      if (asker.isBot) setTimeout(() => botSubmitPairs(room, asker), botDelay(700));
     }
   });
 
@@ -325,24 +514,18 @@ io.on('connection', (socket) => {
     const player = room.players.find(p => p.id === socket.id);
     if (!player || player.initialReady) return;
 
-    // Validate and process each submitted pair
     pairIds.forEach(([id1, id2]) => {
       const idx1 = player.hand.findIndex(c => c.id === id1);
       const idx2 = player.hand.findIndex(c => c.id === id2);
       if (idx1 === -1 || idx2 === -1 || idx1 === idx2) return;
-      const c1 = player.hand[idx1];
-      const c2 = player.hand[idx2];
+      const c1 = player.hand[idx1]; const c2 = player.hand[idx2];
       if (c1.value + c2.value !== 10) return;
       player.pairs.push([c1, c2]);
       const [hi, lo] = idx1 > idx2 ? [idx1, idx2] : [idx2, idx1];
-      player.hand.splice(hi, 1);
-      player.hand.splice(lo, 1);
+      player.hand.splice(hi, 1); player.hand.splice(lo, 1);
     });
 
-    // Draw to refill to 5
-    while (player.hand.length < 5 && room.lake.length > 0) {
-      player.hand.push(room.lake.pop());
-    }
+    while (player.hand.length < 5 && room.lake.length > 0) player.hand.push(room.lake.pop());
 
     player.initialReady = true;
     const pc = player.pairs.length;
@@ -352,13 +535,14 @@ io.on('connection', (socket) => {
 
     const allReady = room.players.every(p => p.initialReady);
     if (allReady) {
-      room.currentIdx = Math.floor(Math.random() * room.players.length);
+      // currentIdx already set by draw_for_first
       room.phase = 'playing';
       room.turnPhase = 'ask';
       const first = room.players[room.currentIdx];
       room.log.push(`Everyone ready! ${first.emoji} ${first.name} goes first!`);
       broadcast(room);
       io.to(room.code).emit('turn_start', { playerId: first.id, playerName: first.name, playerEmoji: first.emoji });
+      if (first.isBot) setTimeout(() => botAsk(room, first), botDelay());
     } else {
       broadcast(room);
       const readyCount = room.players.filter(p => p.initialReady).length;
@@ -381,14 +565,10 @@ io.on('connection', (socket) => {
     const card = room.lake.pop();
     current.hand.push(card);
     room.log.push(`${current.emoji} ${current.name} drew from the deck.`);
-
-    // Let player find any pair themselves
     room.turnPhase = 'pair_check';
-    room.afterPairCheck = 'next'; // no extra turn after drawing
+    room.afterPairCheck = 'next';
     broadcast(room);
-    io.to(room.code).emit('drew_card', {
-      playerId: current.id, card: { value: card.value, suit: card.suit }
-    });
+    io.to(room.code).emit('drew_card', { playerId: current.id, card: { value: card.value, suit: card.suit } });
   });
 
   socket.on('submit_pairs', ({ pairIds }) => {
@@ -398,18 +578,15 @@ io.on('connection', (socket) => {
     if (!current || current.id !== socket.id) return;
 
     const prevCount = current.pairs.length;
-
     pairIds.forEach(([id1, id2]) => {
       const idx1 = current.hand.findIndex(c => c.id === id1);
       const idx2 = current.hand.findIndex(c => c.id === id2);
       if (idx1 === -1 || idx2 === -1 || idx1 === idx2) return;
-      const c1 = current.hand[idx1];
-      const c2 = current.hand[idx2];
+      const c1 = current.hand[idx1]; const c2 = current.hand[idx2];
       if (c1.value + c2.value !== 10) return;
       current.pairs.push([c1, c2]);
       const [hi, lo] = idx1 > idx2 ? [idx1, idx2] : [idx2, idx1];
-      current.hand.splice(hi, 1);
-      current.hand.splice(lo, 1);
+      current.hand.splice(hi, 1); current.hand.splice(lo, 1);
     });
 
     const newPairs = current.pairs.slice(prevCount);
@@ -427,13 +604,8 @@ io.on('connection', (socket) => {
 
     const after = room.afterPairCheck;
     room.afterPairCheck = null;
-
-    if (after === 'ask') {
-      room.turnPhase = 'ask';
-      broadcast(room);
-    } else {
-      nextTurn(room);
-    }
+    if (after === 'ask') { room.turnPhase = 'ask'; broadcast(room); }
+    else nextTurn(room);
   });
 
   socket.on('disconnect', () => {

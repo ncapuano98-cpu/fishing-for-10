@@ -53,7 +53,8 @@ const state = {
   setupMode: null,
   playerEmoji: '🐠',
   selectedCardValue: null,
-  gameState: null
+  gameState: null,
+  botCount: 1
 };
 
 // Initial-check phase local state
@@ -103,6 +104,7 @@ document.getElementById('btn-create').addEventListener('click', () => {
   state.setupMode = 'create';
   document.getElementById('setup-title').textContent = '🏠 Create a Room';
   document.getElementById('room-code-section').style.display = 'none';
+  document.getElementById('bot-count-section').style.display = 'none';
   document.getElementById('setup-error').style.display = 'none';
   showScreen('setup');
 });
@@ -110,8 +112,26 @@ document.getElementById('btn-join').addEventListener('click', () => {
   state.setupMode = 'join';
   document.getElementById('setup-title').textContent = '🚪 Join a Room';
   document.getElementById('room-code-section').style.display = 'block';
+  document.getElementById('bot-count-section').style.display = 'none';
   document.getElementById('setup-error').style.display = 'none';
   showScreen('setup');
+});
+document.getElementById('btn-solo').addEventListener('click', () => {
+  state.setupMode = 'solo';
+  document.getElementById('setup-title').textContent = '🤖 vs Computer';
+  document.getElementById('room-code-section').style.display = 'none';
+  document.getElementById('bot-count-section').style.display = 'block';
+  document.getElementById('setup-error').style.display = 'none';
+  showScreen('setup');
+});
+
+// Bot count picker
+document.getElementById('bot-count-picker').addEventListener('click', e => {
+  const btn = e.target.closest('.bot-count-btn');
+  if (!btn) return;
+  document.querySelectorAll('.bot-count-btn').forEach(b => b.classList.remove('selected'));
+  btn.classList.add('selected');
+  state.botCount = Number(btn.dataset.count);
 });
 
 // ── SETUP ──
@@ -123,6 +143,8 @@ document.getElementById('btn-play').addEventListener('click', () => {
     const code = document.getElementById('input-code').value.trim().toUpperCase();
     if (code.length < 4) return showSetupError('Please enter a valid room code!');
     socket.emit('join_room', { code, name, emoji: state.playerEmoji });
+  } else if (state.setupMode === 'solo') {
+    socket.emit('create_solo_room', { name, emoji: state.playerEmoji, botCount: state.botCount });
   } else {
     socket.emit('create_room', { name, emoji: state.playerEmoji });
   }
@@ -276,12 +298,13 @@ function submitInitialPairs() {
 }
 
 // ── SOCKET EVENTS ──
-socket.on('joined', ({ code, myId }) => {
+socket.on('joined', ({ code, myId, isSolo }) => {
   state.myId = myId;
   state.roomCode = code;
   document.getElementById('lobby-code').textContent = code;
   document.getElementById('setup-error').style.display = 'none';
-  showScreen('lobby');
+  if (!isSolo) showScreen('lobby');
+  // solo: stay on setup until game_started fires
 });
 
 socket.on('err', msg => {

@@ -22,6 +22,7 @@
     <div class="landing-buttons">
       <button class="btn btn-primary" id="btn-create">🏠 Create Room</button>
       <button class="btn btn-secondary" id="btn-join">🚪 Join Room</button>
+      <button class="btn btn-solo" id="btn-solo">🤖 vs Computer</button>
     </div>
   </div>
 </div>
@@ -43,6 +44,15 @@
     <div class="form-group">
       <label>Choose Your Fish</label>
       <div id="emoji-picker"></div>
+    </div>
+
+    <div class="form-group" id="bot-count-section" style="display:none">
+      <label>How many computer opponents?</label>
+      <div class="bot-count-picker" id="bot-count-picker">
+        <button class="bot-count-btn selected" data-count="1">1 🤖</button>
+        <button class="bot-count-btn" data-count="2">2 🤖🤖</button>
+        <button class="bot-count-btn" data-count="3">3 🤖🤖🤖</button>
+      </div>
     </div>
 
     <div class="form-group" id="room-code-section" style="display:none">
